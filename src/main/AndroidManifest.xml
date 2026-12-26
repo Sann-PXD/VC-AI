@@ -1,6 +1,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <queries>
+        <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
+    </queries>
     <application android:label="VC AI" android:icon="@drawable/ic" android:largeHeap="true"
         android:theme="@android:style/Theme.DeviceDefault.DayNight">
         <activity android:name=".MainActivity" android:exported="true"
