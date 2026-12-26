@@ -17,10 +17,6 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Unduh model AI dasar
-        run: |
-          mkdir -p src/main/assets
-          curl -fL -o src/main/assets/contentvec.onnx https://huggingface.co/TigreGotico/voiceclonnx-rvc/resolve/main/contentvec_768l12_q8.onnx
       - run: gradle assembleDebug
       - run: cp build/outputs/apk/debug/*.apk VC-AI.apk
       - uses: softprops/action-gh-release@v2
