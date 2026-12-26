@@ -4,6 +4,7 @@ import ai.onnxruntime.*
 import android.content.Context
 import java.io.File
 import java.nio.FloatBuffer
+import java.nio.IntBuffer
 import java.nio.LongBuffer
 import java.util.Random
 import kotlin.math.ln
@@ -15,11 +16,6 @@ object Rvc {
 
     fun convert(ctx: Context, pcm: FloatArray, model: File, semi: Int): Pair<FloatArray, Int> {
         val cv = File(ctx.filesDir, "contentvec.onnx")
-        if (!cv.exists()) {
-            val tmp = File(ctx.filesDir, "cv.tmp")
-            ctx.assets.open("contentvec.onnx").use { i -> tmp.outputStream().use { i.copyTo(it) } }
-            tmp.renameTo(cv)
-        }
         val parts = ArrayList<FloatArray>()
         var rate = 40000
         env.createSession(cv.path).use { enc ->
@@ -40,14 +36,29 @@ object Rvc {
         return all to rate
     }
 
+    private fun encoderInput(enc: OrtSession, name: String, x: FloatArray): OnnxTensor {
+        val info = enc.inputInfo[name]!!.info as TensorInfo
+        val n = x.size
+        val flat = longArrayOf(1, n.toLong())
+        if (name != "attention_mask") {
+            val shape = if (info.shape.size == 3) longArrayOf(1, 1, n.toLong()) else flat
+            return OnnxTensor.createTensor(env, FloatBuffer.wrap(x), shape)
+        }
+        // mask berisi 1 semua: seluruh audio dipakai
+        return when (info.type) {
+            OnnxJavaType.BOOL -> OnnxTensor.createTensor(env, arrayOf(BooleanArray(n) { true }))
+            OnnxJavaType.INT32 -> OnnxTensor.createTensor(env, IntBuffer.wrap(IntArray(n) { 1 }), flat)
+            OnnxJavaType.FLOAT -> OnnxTensor.createTensor(env, FloatBuffer.wrap(FloatArray(n) { 1f }), flat)
+            else -> OnnxTensor.createTensor(env, LongBuffer.wrap(LongArray(n) { 1L }), flat)
+        }
+    }
+
     private fun chunk(enc: OrtSession, gen: OrtSession, x: FloatArray, semi: Int): Pair<FloatArray, Int> {
-        val inName = enc.inputNames.first()
-        val rank = (enc.inputInfo[inName]!!.info as TensorInfo).shape.size
-        val shape = if (rank == 3) longArrayOf(1, 1, x.size.toLong()) else longArrayOf(1, x.size.toLong())
         var feats = FloatArray(0)
         var n = 0
-        OnnxTensor.createTensor(env, FloatBuffer.wrap(x), shape).use { t ->
-            enc.run(mapOf(inName to t)).use { r ->
+        val encInputs = enc.inputNames.associateWith { encoderInput(enc, it, x) }
+        try {
+            enc.run(encInputs).use { r ->
                 val o = r.map { it.value as OnnxTensor }.first { it.info.shape.last() == 768L }
                 n = o.info.shape[1].toInt()
                 val buf = o.floatBuffer
@@ -59,6 +70,8 @@ object Rvc {
                     row.copyInto(feats, (i * 2 + 1) * 768)
                 }
             }
+        } finally {
+            encInputs.values.forEach { it.close() }
         }
         val len = n * 2
         val pitchf = FloatArray(len) { f0(x, it * 160) * 2f.pow(semi / 12f) }
