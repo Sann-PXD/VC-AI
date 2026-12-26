@@ -30,18 +30,22 @@ class MainActivity : Activity() {
     private var pcm = FloatArray(0)
     private var player: MediaPlayer? = null
     private var working = false
-    private var tab = 0
     private val engine by lazy { File(filesDir, "contentvec.onnx") }
     private val models by lazy { File(filesDir, "models").apply { mkdirs() } }
+    private val original by lazy { File(cacheDir, "asli.wav") }
     private val preview by lazy { File(cacheDir, "preview.wav") }
     private val saved by lazy { File(filesDir, "hasil").apply { mkdirs() } }
     private val prefs by lazy { getSharedPreferences("vc", MODE_PRIVATE) }
     private lateinit var ui: Ui
+    private lateinit var orb: Ui.Orb
+    private lateinit var hint: TextView
     private lateinit var status: TextView
     private lateinit var bar: ProgressBar
-    private lateinit var engineInfo: TextView
+    private lateinit var recorded: LinearLayout
+    private lateinit var result: LinearLayout
     private lateinit var modelList: LinearLayout
     private lateinit var savedList: LinearLayout
+    private lateinit var engineInfo: TextView
     private lateinit var auto: Switch
     private lateinit var seek: SeekBar
     private lateinit var scroll: ScrollView
@@ -59,113 +63,124 @@ class MainActivity : Activity() {
         window.navigationBarColor = ui.base
         if (!ui.dark) window.decorView.systemUiVisibility =
             View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
-
         val root = ui.column().apply {
-            background = ui.background()
+            setBackgroundColor(ui.base)
             fitsSystemWindows = true
-            setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12))
+            setPadding(ui.dp(18), ui.dp(14), ui.dp(18), ui.dp(14))
         }
-        ui.text(root, "VC AI ✨", 28f)
-        status = ui.text(root, if (engineReady()) "Siap, bisa offline" else "Unduh mesin AI di tab Unduh")
+        ui.text(root, "VC AI", 30f).setTextColor(ui.violet)
+        status = ui.text(root, if (engineReady()) "Siap, bisa offline" else "Unduh mesin AI dulu")
+        status.alpha = 0.65f
         bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
         bar.visibility = View.GONE
         root.addView(bar)
         val holder = FrameLayout(this)
         repeat(4) { pages.add(ui.column().also { holder.addView(it) }) }
-        scroll = ScrollView(this).apply { addView(holder) }
+        scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(holder)
+        }
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-
         buildRecord(pages[0])
         buildDownload(pages[1])
-        val m = ui.card(pages[2])
-        ui.button(m, "📂 Pasang model dari file", true) {
+        ui.button(pages[2], "Pasang model dari file", true) {
             if (!working) startActivityForResult(
                 Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*"), 1)
         }
-        modelList = ui.column().also { pages[2].addView(it) }
+        modelList = ui.column().apply { setPadding(0, ui.dp(16), 0, 0) }
+        pages[2].addView(modelList)
         savedList = ui.column().also { pages[3].addView(it) }
 
         val nav = LinearLayout(this).apply {
-            background = ui.glass(30)
+            background = ui.glass(50)
             setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(6))
         }
-        listOf("🎙️\nRekam", "⬇️\nUnduh", "🧠\nModel", "🎧\nHasil").forEachIndexed { i, s ->
+        listOf("Rekam", "Unduh", "Model", "Hasil").forEachIndexed { i, s ->
             val t = TextView(this).apply {
                 text = s
                 gravity = Gravity.CENTER
-                setPadding(0, ui.dp(8), 0, ui.dp(8))
+                setPadding(0, ui.dp(13), 0, ui.dp(13))
                 setOnClickListener { show(i) }
             }
+            ui.press(t)
             tabs.add(t)
             nav.addView(t, LinearLayout.LayoutParams(0, -2, 1f))
         }
         root.addView(nav)
         setContentView(root)
-        preview.delete()
+        reset()
         refresh()
         show(0)
     }
 
     private fun show(i: Int) {
-        tab = i
         pages.forEachIndexed { n, p -> p.visibility = if (n == i) View.VISIBLE else View.GONE }
         tabs.forEachIndexed { n, t ->
-            t.background = if (n == i) ui.glass(24, true) else null
+            t.background = if (n == i) ui.glass(50, true) else null
             t.setTextColor(if (n == i) -1 else ui.fg)
         }
-        pages[i].alpha = 0f
-        pages[i].translationY = ui.dp(24).toFloat()
-        pages[i].animate().alpha(1f).translationY(0f).setDuration(250).start()
+        rise(pages[i])
         scroll.scrollTo(0, 0)
     }
 
-    private fun buildRecord(page: LinearLayout) {
-        val top = ui.card(page)
-        top.gravity = Gravity.CENTER
-        val mic = TextView(this).apply {
-            text = "🎙️"
-            textSize = 44f
-            gravity = Gravity.CENTER
-            background = ui.glass(70, true)
-        }
-        top.addView(mic, LinearLayout.LayoutParams(ui.dp(140), ui.dp(140)))
-        val hint = ui.text(top, "Ketuk untuk merekam")
-        hint.gravity = Gravity.CENTER
-        ui.press(mic)
-        mic.setOnClickListener { record(mic, hint) }
+    private fun rise(v: View) {
+        v.alpha = 0f
+        v.translationY = ui.dp(32).toFloat()
+        v.animate().alpha(1f).translationY(0f).setDuration(320).start()
+    }
 
-        val tune = ui.card(page)
+    private fun buildRecord(page: LinearLayout) {
+        orb = ui.Orb(this)
+        page.addView(orb, LinearLayout.LayoutParams(-1, ui.dp(230)))
+        hint = ui.text(page, "")
+        hint.gravity = Gravity.CENTER
+        orb.setOnClickListener { record() }
+        ui.press(orb)
+        ui.button(page, "↺ Reset rekaman") { if (!working) reset() }
+        page.addView(View(this), LinearLayout.LayoutParams(1, ui.dp(16)))
+
+        recorded = ui.card(page)
+        ui.text(recorded, "Suara asli", 17f)
+        ui.button(recorded, "▶ Dengar rekaman") { play(original) }
         auto = Switch(this).apply {
             text = "Nada otomatis"
             setTextColor(ui.fg)
             isChecked = true
+            setPadding(0, ui.dp(14), 0, ui.dp(6))
         }
-        tune.addView(auto)
-        val label = ui.text(tune, "Nada manual: 0")
+        recorded.addView(auto)
         seek = SeekBar(this).apply {
             max = 36
             progress = 12
             isEnabled = false
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar, p: Int, u: Boolean) {
-                    label.text = "Nada manual: ${p - 12}"
-                }
-                override fun onStartTrackingTouch(s: SeekBar) {}
-                override fun onStopTrackingTouch(s: SeekBar) {}
-            })
         }
-        tune.addView(seek)
+        recorded.addView(seek)
         auto.setOnCheckedChangeListener { _, on -> seek.isEnabled = !on }
+        ui.button(recorded, "✨ Convert ke suara AI", true) { convert() }
 
-        val out = ui.card(page)
-        ui.button(out, "✨ Convert ke suara AI", true) { convert(selected(), pcm) }
-        ui.button(out, "▶ Dengarkan") { play(preview) }
-        ui.button(out, "💾 Simpan") { save() }
+        result = ui.card(page)
+        ui.text(result, "Suara AI", 17f)
+        ui.button(result, "▶ Dengarkan", true) { play(preview) }
+        ui.button(result, "Simpan") { save() }
+    }
+
+    private fun reset() {
+        recording = false
+        recorder?.join()
+        player?.release()
+        player = null
+        pcm = FloatArray(0)
+        original.delete()
+        preview.delete()
+        orb.active = false
+        hint.text = "Ketuk bola untuk merekam"
+        recorded.visibility = View.GONE
+        result.visibility = View.GONE
     }
 
     private fun buildDownload(page: LinearLayout) {
         val e = ui.card(page)
-        ui.text(e, "Mesin AI (360 MB, sekali saja)", 17f)
+        ui.text(e, "Mesin AI · 360 MB", 17f)
         engineInfo = ui.text(e, "")
         ui.button(e, "Unduh mesin AI", true) {
             if (engineReady()) toast("Sudah terpasang")
@@ -180,14 +195,14 @@ class MainActivity : Activity() {
             setHintTextColor(0x88888888.toInt())
         }
         m.addView(input)
-        ui.button(m, "⬇️ Unduh model", true) {
+        ui.button(m, "Unduh model", true) {
             val url = input.text.toString().trim().replace("/blob/", "/resolve/")
             val name = Uri.parse(url).lastPathSegment ?: ""
             if (url.startsWith("https://") && name.endsWith(".onnx"))
                 fetch(File(models, name), true) { http(url) }
             else toast("Link harus file .onnx")
         }
-        ui.button(m, "🔎 Cari model di web") {
+        ui.button(m, "Cari model di web") {
             startActivity(Intent(Intent.ACTION_VIEW,
                 Uri.parse("https://huggingface.co/models?search=rvc%20onnx")))
         }
@@ -201,14 +216,13 @@ class MainActivity : Activity() {
         list.forEach { f ->
             val card = ui.card(modelList)
             val on = f == selected()
-            ui.text(card, (if (on) "✔ " else "") + f.nameWithoutExtension, 16f)
-            ui.button(card, if (on) "Dipakai" else "Pilih", on) {
+            ui.text(card, f.nameWithoutExtension, 16f)
+            ui.button(card, "▶ Tes suara model") { test(f) }
+            ui.button(card, if (on) "✔ Dipakai" else "Pakai model ini", on) {
                 prefs.edit().putString("model", f.name).apply()
                 refresh()
             }
-            // contoh 4 detik dari rekaman terakhir
-            ui.button(card, "▶ Preview") { convert(f, pcm.copyOf(minOf(pcm.size, 64000))) }
-            ui.button(card, "🗑 Hapus") { confirm(f) }
+            ui.button(card, "Hapus") { confirm(f) }
         }
         savedList.removeAllViews()
         val results = saved.listFiles()?.sortedDescending() ?: emptyList()
@@ -217,15 +231,40 @@ class MainActivity : Activity() {
             val card = ui.card(savedList)
             ui.text(card, "Rekaman ${results.size - i} · ${f.length() / 1024} KB", 16f)
             ui.button(card, "▶ Putar", true) { play(f) }
-            ui.button(card, "🗑 Hapus") { confirm(f) }
+            ui.button(card, "Hapus") { confirm(f) }
         }
     }
 
     private fun confirm(f: File) {
         if (working) return
         AlertDialog.Builder(this).setMessage("Hapus ${f.name}?")
-            .setPositiveButton("Hapus") { _, _ -> f.delete(); refresh() }
+            .setPositiveButton("Hapus") { _, _ ->
+                f.delete()
+                File(cacheDir, "tes_${f.name}.wav").delete()
+                refresh()
+            }
             .setNegativeButton("Batal", null).show()
+    }
+
+    private fun test(model: File) {
+        if (working || recording) return toast("Tunggu proses selesai")
+        val demo = File(cacheDir, "tes_${model.name}.wav")
+        if (demo.exists()) return play(demo)
+        if (!engineReady()) return toast("Unduh mesin AI dulu")
+        busy(true, "Membuat suara tes...")
+        Sample.speak(this) { voice ->
+            thread {
+                val msg = try {
+                    if (voice == null) error("TTS HP tidak tersedia")
+                    val (audio, rate, _) = Rvc.convert(this, voice, model, null)
+                    wav(demo, audio, rate)
+                    "Selesai"
+                } catch (e: Throwable) {
+                    "Gagal: ${e.message}"
+                }
+                runOnUiThread { busy(false, msg); if (demo.exists()) play(demo) }
+            }
+        }
     }
 
     private fun http(url: String): Pair<InputStream, Long> {
@@ -270,7 +309,10 @@ class MainActivity : Activity() {
                     if ("pitchf" !in s.inputNames) throw IOException("Bukan model suara RVC")
                 }
                 if (!tmp.renameTo(dest)) throw IOException("Gagal menyimpan")
-                if (isModel) prefs.edit().putString("model", dest.name).apply()
+                if (isModel) {
+                    File(cacheDir, "tes_${dest.name}.wav").delete()
+                    prefs.edit().putString("model", dest.name).apply()
+                }
                 "Terpasang, bisa dipakai offline"
             } catch (e: Throwable) {
                 tmp.delete()
@@ -280,7 +322,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun record(mic: TextView, hint: TextView) {
+    private fun record() {
         if (working) return
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 0)
@@ -289,13 +331,17 @@ class MainActivity : Activity() {
         if (recording) {
             recording = false
             recorder?.join()
-            mic.text = "🎙️"
+            orb.active = false
+            if (pcm.isEmpty()) return reset()
+            wav(original, pcm, 16000)
             hint.text = "Rekaman ${pcm.size / 16000} detik"
+            recorded.visibility = View.VISIBLE
+            rise(recorded)
             return
         }
+        reset()
         recording = true
-        preview.delete()
-        mic.text = "⏹"
+        orb.active = true
         hint.text = "Merekam... ketuk untuk berhenti"
         recorder = thread {
             val min = AudioRecord.getMinBufferSize(16000,
@@ -316,26 +362,32 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun convert(model: File, audioIn: FloatArray) {
-        if (working) return toast("Tunggu proses selesai")
-        if (recording) return toast("Stop rekaman dulu")
+    private fun convert() {
+        val model = selected()
+        if (working || recording) return toast("Tunggu proses selesai")
         if (!engineReady()) return toast("Unduh mesin AI dulu")
-        if (!model.exists()) return toast("Pilih model dulu")
-        if (audioIn.isEmpty()) return toast("Rekam dulu")
+        if (!model.exists()) return toast("Pilih model di tab Model")
         val semi = if (auto.isChecked) null else seek.progress - 12
         player?.release()
         player = null
         preview.delete()
+        result.visibility = View.GONE
         busy(true, "Mengubah suara...")
         thread {
             val msg = try {
-                val (audio, rate, used) = Rvc.convert(this, audioIn, model, semi)
+                val (audio, rate, used) = Rvc.convert(this, pcm, model, semi)
                 wav(preview, audio, rate)
                 "Selesai (nada $used)"
             } catch (e: Throwable) {
                 "Gagal: ${e.message}"
             }
-            runOnUiThread { busy(false, msg); if (preview.exists()) play(preview) }
+            runOnUiThread {
+                busy(false, msg)
+                if (preview.exists()) {
+                    result.visibility = View.VISIBLE
+                    rise(result)
+                }
+            }
         }
     }
 
@@ -358,7 +410,7 @@ class MainActivity : Activity() {
     }
 
     private fun play(f: File) {
-        if (!f.exists()) return toast("Belum ada hasil")
+        if (!f.exists()) return toast("Belum ada suara")
         player?.release()
         player = MediaPlayer().apply { setDataSource(f.path); prepare(); start() }
     }
